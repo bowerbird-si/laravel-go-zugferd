@@ -1,6 +1,7 @@
 package laravelzugferd
 
 import (
+	"context"
 	"errors"
 	"io"
 
@@ -35,6 +36,11 @@ func (p Package) Register(app *laravel.Registrar) error {
 
 // Service corresponds to the XML methods of the PHP ZugferdLaravel facade.
 type Service struct{ config Config }
+
+// From returns the [Service] registered with the application of ctx.
+func From(ctx context.Context) *Service {
+	return laravel.ServicesOf[*Service](ctx)
+}
 
 // NewService creates a service with the given defaults.
 func NewService(cfg Config) (*Service, error) {

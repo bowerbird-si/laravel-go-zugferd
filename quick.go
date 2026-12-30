@@ -269,9 +269,12 @@ func (q *QuickDescriptor) AddTradeLineCommentItem(lineId string, comment string)
 	return q
 }
 
-// AddTradeLineItem implements doAddTradeLineItem.
+// AddTradeLineItem implements doAddTradeLineItem. An empty allowanceChargeAmount means no allowance or charge.
 func (q *QuickDescriptor) AddTradeLineItem(lineId string, productName string, unitPrice string, quantity string, unitCode string, allowanceChargeAmount string, allowanceChargeReason string, taxCategoryCode string, taxTypeCode string, taxPercent string) *QuickDescriptor {
-	adj := q.num(allowanceChargeAmount)
+	adj := new(big.Rat)
+	if strings.TrimSpace(allowanceChargeAmount) != "" {
+		adj = q.num(allowanceChargeAmount)
+	}
 	total := q.line(unitPrice, quantity, adj)
 	q.apply("addNewPosition", lineId)
 	q.apply("setDocumentPositionProductDetails", productName)
