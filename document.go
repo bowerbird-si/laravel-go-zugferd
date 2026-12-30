@@ -47,6 +47,9 @@ func Read(data []byte) (*Document, error) {
 	if len(data) > maxBytes {
 		return nil, ErrDocumentTooLarge
 	}
+	if _, invalid := surrogateReferenceAt(data); invalid {
+		return nil, ErrMalformedXML
+	}
 	root, err := newTreeReader(data, limits{64, 64, 100000, maxBytes}).read()
 	if err != nil {
 		return nil, err

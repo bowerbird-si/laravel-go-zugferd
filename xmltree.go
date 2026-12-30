@@ -27,7 +27,6 @@ type xmlNode struct {
 	rawSpace string // the prefix as it is written, to match the closing tag
 	attrs    []xmlAttr
 	text     string
-	hasText  bool
 	// buf holds the text while the element is open.
 	buf      []byte
 	children []*xmlNode
@@ -51,26 +50,6 @@ func (n *xmlNode) childrenNamed(space, local string) []*xmlNode {
 		}
 	}
 	return out
-}
-
-// childText is the text of the first child with that name when it holds any; an empty element, or
-// one that holds whitespace only, reads as nothing, as in PHP's parser.
-func (n *xmlNode) childText(space, local string) *string {
-	c := n.child(space, local)
-	if c == nil || !c.hasText {
-		return nil
-	}
-	s := c.text
-	return &s
-}
-
-// textOf gives the text of the element itself when it holds any.
-func (n *xmlNode) textOf() *string {
-	if !n.hasText {
-		return nil
-	}
-	s := n.text
-	return &s
 }
 
 func (n *xmlNode) attr(name string) *string {
@@ -207,7 +186,6 @@ func (r *treeReader) read() (*xmlNode, error) {
 		} else {
 			top := stack[len(stack)-1]
 			top.buf = append(top.buf, pending...)
-			top.hasText = true
 		}
 		pending = pending[:0]
 		return nil

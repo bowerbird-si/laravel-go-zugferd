@@ -108,3 +108,13 @@ func TestDecimal(t *testing.T) {
 		}
 	}
 }
+
+func TestCharacterReferences(t *testing.T) {
+	xml := sample(EN16931.Guideline())
+	if _, err := Read([]byte(strings.Replace(xml, "&amp;", "&#xD800;", 1))); !errors.Is(err, ErrMalformedXML) {
+		t.Fatal(err)
+	}
+	if _, err := Read([]byte(strings.Replace(xml, "&amp;", "<![CDATA[&#xD800;]]>", 1))); err != nil {
+		t.Fatal(err)
+	}
+}
