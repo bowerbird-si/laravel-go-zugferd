@@ -68,3 +68,24 @@ func (s *Service) ReadXML(input io.Reader) (*zugferd.Document, error) {
 	}
 	return zugferd.Read(data)
 }
+
+// AttachPDF combines the supplied PDF with an XML invoice under the service upload limit.
+func (s *Service) AttachPDF(src []byte, xml io.Reader, opts zugferd.PDFOptions) ([]byte, error) {
+	d, err := s.ReadXML(xml)
+	if err != nil {
+		return nil, err
+	}
+	return d.AttachPDF(src, opts)
+}
+
+// ReadPDF reads a hybrid invoice and its associated files.
+func (s *Service) ReadPDF(src []byte) (*zugferd.InvoicePDF, error) {
+	r, err := zugferd.ReadPDF(src)
+	if err != nil {
+		return nil, err
+	}
+	if s.config.MaxBytes > 0 && len(r.Document.XML()) > s.config.MaxBytes {
+		return nil, zugferd.ErrDocumentTooLarge
+	}
+	return r, nil
+}

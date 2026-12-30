@@ -1,7 +1,7 @@
 # laravel-go-zugferd
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-zugferd/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-zugferd/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-zugferd) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-zugferd/) [![PHP parity: core](https://img.shields.io/badge/parity-core%20%C2%B7%20229%20fixtures-green?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE) [![Discord](https://img.shields.io/badge/community-Discord-5865F2?style=flat&logo=discord)](https://bowerbird.si/community)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-zugferd/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-zugferd/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-zugferd) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-zugferd/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20229%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE) [![Discord](https://img.shields.io/badge/community-Discord-5865F2?style=flat&logo=discord)](https://bowerbird.si/community)
 <!-- /kit:badges -->
 
 Go port of [`horstoeko/zugferd`](https://github.com/horstoeko/zugferd): build, read and validate ZUGFeRD and Factur-X invoices in Cross Industry Invoice XML.
@@ -10,6 +10,30 @@ It aims to produce the same output as the PHP package on Laravel for Go, and is 
 that PHP itself generates.
 
 Use the XML builder and reader independently or register the service in Laravel.
+
+
+## Turn an invoice PDF into Factur-X in Laravel
+
+Register `laravelzugferd.New(nil)` and inject the service. Supply the invoice XML and a matching PDF/A source.
+
+```go
+import (
+    "bytes"
+    "github.com/bowerbird-si/laravel-go-zugferd"
+    "github.com/bowerbird-si/laravel-go-zugferd/laravelzugferd"
+)
+
+func facturX(service *laravelzugferd.Service, pdf, xml []byte) ([]byte, error) {
+    return service.AttachPDF(pdf, bytes.NewReader(xml), zugferd.PDFOptions{})
+}
+```
+
+Validate the result with veraPDF before distribution. Embedding the invoice
+cannot repair missing fonts, colour spaces or other problems in the source.
+Use a flat invoice PDF. The writer retains the original page tree and replaces
+catalog metadata. Existing name trees and associated files are rejected.
+Do not use signed, encrypted, interactive or tagged PDFs that must retain
+their catalog features.
 
 ## Quick start
 
@@ -56,7 +80,7 @@ Follows [horstoeko/zugferd](https://github.com/horstoeko/zugferd) 1.0.138 (commi
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| core | 692 | 321 | 79 | 292 | 229 | 2026-12-30 |
+| full | 619 | 321 | 298 | 0 | 229 | 2026-12-30 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-zugferd/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -68,7 +92,7 @@ The example builds only the header. Add the seller, buyer, lines, taxes and tota
 - Supply amounts as decimal strings and dates as `YYYY-MM-DD`. The reader preserves the XML text.
 - Iterate over collections in document order. Attachments stay in memory.
 - Native checks cover required fields. Connect an external validator for XSD and Schematron.
-- The package handles CII XML. PDF/A-3 embedding and extraction are outside this version.
+- The writer appends a PDF/A-3 catalog and associated files. Check conformance independently.
 
 ## Installation and configuration
 
@@ -83,7 +107,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-zugferd/blob/main/doc
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-16 tests · 229 PHP fixtures · 2 fuzz targets (counted by `kit readme`)
+18 tests · 229 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

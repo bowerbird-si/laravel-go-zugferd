@@ -11,6 +11,9 @@ var ErrDecimal = errors.New("zugferd: use decimal digits and a point, for exampl
 // FormatDecimal applies ZugferdSettings' default two decimal places. It rounds
 // the supplied digits half away from zero without a binary floating-point conversion.
 func FormatDecimal(value string) (string, error) {
+	return decimalPlaces(value, 2)
+}
+func decimalPlaces(value string, n int) (string, error) {
 	value = strings.Trim(value, " \t\n\r")
 	if len(value) > maxBytes {
 		return "", ErrDocumentTooLarge
@@ -34,8 +37,8 @@ func FormatDecimal(value string) (string, error) {
 	if whole == "" {
 		whole = "0"
 	}
-	digits := []byte("0" + whole + (fraction + "00")[:2])
-	if len(fraction) > 2 && fraction[2] >= '5' {
+	digits := []byte("0" + whole + (fraction + strings.Repeat("0", n))[:n])
+	if len(fraction) > n && fraction[n] >= '5' {
 		for i := len(digits) - 1; i >= 0; i-- {
 			if digits[i] != '9' {
 				digits[i]++
@@ -48,9 +51,12 @@ func FormatDecimal(value string) (string, error) {
 		digits = digits[1:]
 	}
 	sign := ""
-	if negative && string(digits) != "000" {
+	if negative && strings.Trim(string(digits), "0") != "" {
 		sign = "-"
 	}
-	split := len(digits) - 2
+	if n == 0 {
+		return sign + string(digits), nil
+	}
+	split := len(digits) - n
 	return sign + string(digits[:split]) + "." + string(digits[split:]), nil
 }

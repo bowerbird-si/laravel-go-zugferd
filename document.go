@@ -164,3 +164,6 @@ func (d *Document) ValidateWith(check func(Profile, []byte) error) error {
 	}
 	return check(d.profile, append([]byte(nil), d.xml...))
 }
+
+// XML returns a copy of the exact source XML.
+func (d *Document) XML() []byte { return append([]byte(nil), d.xml...) }

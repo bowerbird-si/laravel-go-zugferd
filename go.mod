@@ -4,7 +4,10 @@ go 1.27
 
 toolchain go1.27.5
 
-require go.laravel.com v0.7.0
+require (
+	github.com/bowerbird-si/laravel-go-pdf-merge v0.1.0
+	go.laravel.com v0.7.0
+)
 
 require (
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect

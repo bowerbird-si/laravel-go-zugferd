@@ -61,6 +61,7 @@ const opening = `<?xml version="1.0" encoding="UTF-8"?>
 
 // Builder assembles a document in profile order, like ZugferdDocumentBuilder.
 type Builder struct {
+	settings    *Settings
 	root        outputNode
 	mask        uint8
 	currency    string
@@ -239,7 +240,7 @@ func (b *Builder) apply(name string, args ...string) *Builder {
 					}
 					value = strconv.FormatFloat(n, 'f', -1, 64)
 				} else {
-					value, b.err = FormatDecimal(value)
+					value, b.err = b.settings.number(field.path, value)
 				}
 			case 'd':
 				if len(value) == 10 {
