@@ -87,7 +87,7 @@ between a missing amount and an explicit `0.00` when importing data.
 ## Laravel
 
 Register `laravelzugferd.New(nil)` to use EN 16931, or pass a function
-that sets `Config.Profile` and `Config.MaxBytes`. Resolve the shared
+that sets `Config.Profile`, `Config.MaxBytes` and `Config.MaxPDFBytes`. Resolve the shared
 `*laravelzugferd.Service` and call `Builder()` or `ReadXML(reader)`.
 
 ## Reading and writing hybrid invoices
@@ -104,10 +104,12 @@ A nonempty metadata callback result takes priority. Additional files use
 Supplement by default. Names are metadata. Never use them as paths or in a header.
 Use `SafeName()` for an ASCII basename and encode download headers with the framework.
 The writer requires a full date in format 102 (YYYYMMDD). Use `IssueDate()`
-to inspect the format. The service upload limit applies to both PDF and XML.
+to inspect the format. The service accepts PDF inputs up to 32 MiB by default.
+Set `Config.MaxPDFBytes` to raise the PDF limit to at most 64 MiB.
+The separate 10 MiB XML limit also applies to the embedded invoice.
 The reader accepts up to 200,000 XML attributes in total.
 
-The PDF input limit is 64 MiB. The reader limits associated file traversal
+The core PDF reader accepts up to 64 MiB. The reader limits associated file traversal
 to 256 visits and depth 12, with a combined attachment budget of 32 MiB.
 The PDF parser also bounds object counts, nesting and decompression.
 

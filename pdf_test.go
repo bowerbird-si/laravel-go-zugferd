@@ -169,6 +169,23 @@ func TestPDFCatalog(t *testing.T) {
 	if !bytes.Contains(out, []byte("/ID [<0123456789abcdef0123456789abcdef>")) {
 		t.Fatal("ID")
 	}
+	varied := bytes.Replace(src, []byte("/Contents 4 0 R"), []byte("/Contents 9 0 R"), 1)
+	varied = bytes.Replace(varied, []byte("<0123456789abcdef0123456789abcdef>"), []byte("<>"), 1)
+	revised, err := d.AttachPDF(varied, PDFOptions{})
+	if err != nil || !bytes.Contains(revised, []byte("xref\n10 6\n")) {
+		t.Fatalf("revision: %v", err)
+	}
+	indirect := bytes.Replace(out, []byte("/F (factur-x.xml)"), []byte("/F 7 0 R         "), 1)
+	start := bytes.Index(indirect, []byte("7 0 obj\n")) + len("7 0 obj\n")
+	end := start + bytes.Index(indirect[start:], []byte("endobj"))
+	copy(indirect[start:end], fmt.Sprintf("%-*s", end-start, "(factur-x.xml)"))
+	if _, err = ReadPDF(indirect); err != nil {
+		t.Fatal(err)
+	}
+	conflict := bytes.Replace(out, []byte("/UF 10 0 R"), []byte("/UF 11 0 R"), 1)
+	if _, err = ReadPDF(conflict); err == nil {
+		t.Fatal("streams")
+	}
 	other := bytes.Replace(out, []byte("/F (factur-x.xml)"), []byte("/F (different.xx)"), 1)
 	if _, err = ReadPDF(other); err == nil {
 		t.Fatal("names")

@@ -188,7 +188,24 @@ func ReadPDF(src []byte) (*InvoicePDF, error) {
 		if len(out.Files) >= 64 {
 			return errPDF
 		}
-		f, uf := fileName(d.Get("F")), fileName(d.Get("UF"))
+		nameFor := func(key string) (string, error) {
+			if !d.Has(key) {
+				return "", nil
+			}
+			value, err := p.Resolve(d.Get(key))
+			if err != nil {
+				return "", err
+			}
+			return fileName(value), nil
+		}
+		f, err := nameFor("F")
+		if err != nil {
+			return err
+		}
+		uf, err := nameFor("UF")
+		if err != nil {
+			return err
+		}
 		if d.Has("F") && d.Has("UF") && invoiceName(f) != invoiceName(uf) {
 			return errPDF
 		}
@@ -203,6 +220,13 @@ func ReadPDF(src []byte) (*InvoicePDF, error) {
 		ef, ok := value.(*pdf.Dictionary)
 		if err != nil || !ok {
 			return errPDF
+		}
+		if ef.Has("F") && ef.Has("UF") {
+			a, ok := ef.Get("F").(pdf.IndirectRef)
+			b, other := ef.Get("UF").(pdf.IndirectRef)
+			if !ok || !other || a != b {
+				return errPDF
+			}
 		}
 		stream := ef.Get("F")
 		if !ef.Has("F") {
@@ -335,6 +359,45 @@ func mimeName(s string) string {
 	return b.String()
 }
 
+// Include unresolved references, so an incremental update cannot give them a new meaning.
+func highestReference(v pdf.Value, highest int) int {
+	switch x := v.(type) {
+	case pdf.IndirectRef:
+		return max(highest, x.ObjectNumber)
+	case *pdf.IndirectObject:
+		return highestReference(x.Value, max(highest, x.ObjectNumber))
+	case *pdf.Dictionary:
+		for _, e := range x.Entries {
+			highest = highestReference(e.Value, highest)
+		}
+	case *pdf.Array:
+		for _, item := range x.Items {
+			highest = highestReference(item, highest)
+		}
+	case *pdf.Stream:
+		return highestReference(x.Dict, highest)
+	}
+	return highest
+}
+
+func fileID(v pdf.Value) []byte {
+	var b []byte
+	switch id := v.(type) {
+	case pdf.HexString:
+		var err error
+		b, err = id.Decode()
+		if err != nil {
+			return nil
+		}
+	case pdf.String:
+		b = []byte(id.Unescape())
+	}
+	if len(b) > 1024 {
+		return nil
+	}
+	return b
+}
+
 // AttachPDF embeds this invoice into a PDF with an indirect Pages tree.
 // Use a compliant PDF/A source and independently validate the result.
 func (d *Document) AttachPDF(src []byte, o PDFOptions) ([]byte, error) {
@@ -357,12 +420,29 @@ func (d *Document) AttachPDF(src []byte, o PDFOptions) ([]byte, error) {
 	if err != nil || size < 1 || size > 500000 {
 		return nil, errPDF
 	}
-	// Four metadata/catalog objects and two objects per file.
-	for i := size; i < size+6+2*len(o.Extra); i++ {
-		if _, e := p.IndirectObject(i); !errors.Is(e, pdf.ErrObjectNotFound) {
+	trailer, err := p.Trailer()
+	if err != nil {
+		return nil, err
+	}
+	numbers, err := p.ObjectNumbers()
+	if err != nil {
+		return nil, err
+	}
+	highest := highestReference(trailer, size-1)
+	for _, n := range numbers {
+		if n >= size {
 			return nil, errPDF
 		}
+		obj, err := p.IndirectObject(n)
+		if err != nil {
+			return nil, err
+		}
+		highest = highestReference(obj, highest)
 	}
+	if highest >= 500000 {
+		return nil, errPDF
+	}
+	size = highest + 1
 	pos := bytes.LastIndex(src, []byte("startxref"))
 	if pos < 0 {
 		return nil, errPDF
@@ -491,25 +571,9 @@ func (d *Document) AttachPDF(src []byte, o PDFOptions) ([]byte, error) {
 	}
 	digest := md5.Sum(buf.Bytes())
 	first := digest[:]
-	trailer, err := p.Trailer()
-	if err != nil {
-		return nil, err
-	}
-	if trailer.Has("ID") {
-		ids, ok := trailer.Get("ID").(*pdf.Array)
-		if !ok || len(ids.Items) != 2 {
-			return nil, errPDF
-		}
-		switch id := ids.Items[0].(type) {
-		case pdf.HexString:
-			first, err = id.Decode()
-		case pdf.String:
-			first = []byte(id.Unescape())
-		default:
-			return nil, errPDF
-		}
-		if err != nil || len(first) == 0 || len(first) > 1024 {
-			return nil, errPDF
+	if ids, ok := trailer.Get("ID").(*pdf.Array); ok && len(ids.Items) == 2 {
+		if id := fileID(ids.Items[0]); len(id) > 0 && len(fileID(ids.Items[1])) > 0 {
+			first = id
 		}
 	}
 	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Prev %d /Root %d 0 R /Info %d 0 R /ID [<%x><%x>] >>\nstartxref\n%d\n%%%%EOF\n", root+1, prev, root, inf, first, digest, start)

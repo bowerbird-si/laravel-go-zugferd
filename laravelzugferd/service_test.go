@@ -20,6 +20,13 @@ func TestService(t *testing.T) {
 	if err != nil || d.Profile() != zugferd.EN16931 {
 		t.Fatal(err)
 	}
+	if s.config.MaxPDFBytes != 32<<20 {
+		t.Fatal("PDF default")
+	}
+	custom, err := NewService(Config{MaxBytes: 1, MaxPDFBytes: 48 << 20})
+	if err != nil || custom.config.MaxPDFBytes != 48<<20 {
+		t.Fatal("PDF limit")
+	}
 	small, err := NewService(Config{MaxBytes: 1})
 	if err != nil {
 		t.Fatal(err)

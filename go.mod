@@ -5,7 +5,7 @@ go 1.27
 toolchain go1.27.5
 
 require (
-	github.com/bowerbird-si/laravel-go-pdf-merge v0.1.0
+	github.com/bowerbird-si/laravel-go-pdf-merge v0.1.1
 	go.laravel.com v0.7.0
 )
 
