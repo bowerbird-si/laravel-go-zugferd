@@ -161,6 +161,7 @@ const (
 
 // read gives the root of the document.
 func (r *treeReader) read() (*xmlNode, error) {
+	remainingAttributes := 200_000
 	var stack []*xmlNode
 	// The character data since the last comment, instruction or tag, held once and appended to the
 	// element in one piece: a string that grows with every piece would make an element with many
@@ -265,6 +266,10 @@ func (r *treeReader) read() (*xmlNode, error) {
 				return nil, fmt.Errorf("%w: %s (byte %d)", ErrMalformedXML, reasonForbiddenChar, offset)
 			}
 		case xml.StartElement:
+			remainingAttributes -= len(t.Attr)
+			if remainingAttributes < 0 {
+				return nil, ErrAttributeLimitExceeded
+			}
 			if err := flush(); err != nil {
 				return nil, err
 			}

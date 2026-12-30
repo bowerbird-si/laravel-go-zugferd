@@ -2,8 +2,9 @@ package zugferd
 
 import (
 	"errors"
-	"math"
+	"math/big"
 	"strconv"
+	"strings"
 )
 
 // QuickDescriptor groups VAT by category, type and rate. Finish once with XML.
@@ -12,11 +13,11 @@ type QuickDescriptor struct {
 	*Builder
 	groups  map[[3]string]*vatGroup
 	order   [][3]string
-	prepaid float64
+	prepaid big.Rat
 	done    bool
 }
 type vatGroup struct {
-	lines, charges, discounts float64
+	lines, charges, discounts big.Rat
 	reason, code              string
 }
 
@@ -25,22 +26,45 @@ func NewQuickDescriptor(p Profile) *QuickDescriptor {
 	return &QuickDescriptor{Builder: NewBuilder(p), groups: make(map[[3]string]*vatGroup)}
 }
 func (q *QuickDescriptor) group(c, t, r string) *vatGroup {
-	k := [3]string{c, t, r}
+	k := [3]string{c, t, q.rate(r)}
 	if q.groups[k] == nil {
 		q.groups[k] = &vatGroup{}
 		q.order = append(q.order, k)
 	}
 	return q.groups[k]
 }
-func (q *QuickDescriptor) num(s string) float64 {
-	v, e := strconv.ParseFloat(s, 64)
-	if e != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		q.err = ErrDecimal
-		return 0
-	}
-	return v
+func (q *QuickDescriptor) rate(s string) string {
+	return q.num(s).FloatString(6)
 }
-func money(v float64) string { return strconv.FormatFloat(math.Round(v*100)/100, 'f', 2, 64) }
+func (q *QuickDescriptor) num(s string) *big.Rat {
+	s = strings.TrimSpace(s)
+	whole, frac, _ := strings.Cut(s, ".")
+	if len(s) <= 64 && len(frac) <= 6 && len(strings.TrimLeft(whole, "+-0")) <= 12 {
+		if _, err := FormatDecimal(s); err == nil {
+			if n, ok := new(big.Rat).SetString(s); ok {
+				return n
+			}
+		}
+	}
+	q.err = ErrDecimal
+	return new(big.Rat)
+}
+func (q *QuickDescriptor) line(price, quantity string, adj *big.Rat) *big.Rat {
+	value := new(big.Rat).Mul(q.num(price), q.num(quantity))
+	total := rounded(value.Add(value, adj))
+	if !new(big.Rat).Mul(total, big.NewRat(100, 1)).Num().IsInt64() {
+		q.err = ErrDecimal
+	}
+	return total
+}
+func rounded(v *big.Rat) *big.Rat {
+	n, _ := new(big.Rat).SetString(money(v))
+	return n
+}
+func money(v *big.Rat) string { return v.FloatString(2) }
+func vat(basis, rate *big.Rat) *big.Rat {
+	return rounded(new(big.Rat).Quo(new(big.Rat).Mul(basis, rate), big.NewRat(100, 1)))
+}
 func percent(c, r string) string {
 	if c == "O" {
 		return ""
@@ -54,19 +78,22 @@ func (q *QuickDescriptor) XML() ([]byte, error) {
 		return nil, errors.New("zugferd: descriptor already finished")
 	}
 	q.done = true
-	var lines, charges, discounts, tax float64
+	var lines, charges, discounts, tax big.Rat
 	for _, k := range q.order {
 		v := q.groups[k]
-		basis := v.lines + v.charges - v.discounts
-		amount := math.Round(basis*q.num(k[2])) / 100
-		q.apply("addDocumentTax", k[0], k[1], money(basis), money(amount), percent(k[0], k[2]), v.reason, v.code, money(v.lines), money(v.charges-v.discounts))
-		lines += v.lines
-		charges += v.charges
-		discounts += v.discounts
-		tax += amount
+		adjustment := new(big.Rat).Sub(&v.charges, &v.discounts)
+		basis := new(big.Rat).Add(&v.lines, adjustment)
+		amount := vat(basis, q.num(k[2]))
+		q.apply("addDocumentTax", k[0], k[1], money(basis), money(amount), percent(k[0], k[2]), v.reason, v.code, money(&v.lines), money(adjustment))
+		lines.Add(&lines, &v.lines)
+		charges.Add(&charges, &v.charges)
+		discounts.Add(&discounts, &v.discounts)
+		tax.Add(&tax, amount)
 	}
-	basis := lines + charges - discounts
-	q.apply("setDocumentSummation", money(basis+tax), money(basis+tax-q.prepaid), money(lines), money(charges), money(discounts), money(basis), money(tax), "0", money(q.prepaid))
+	basis := new(big.Rat).Sub(new(big.Rat).Add(&lines, &charges), &discounts)
+	grand := new(big.Rat).Add(basis, &tax)
+	due := new(big.Rat).Sub(grand, &q.prepaid)
+	q.apply("setDocumentSummation", money(grand), money(due), money(&lines), money(&charges), money(&discounts), money(basis), money(&tax), "0", money(&q.prepaid))
 	return q.Builder.XML()
 }
 
@@ -245,17 +272,18 @@ func (q *QuickDescriptor) AddTradeLineCommentItem(lineId string, comment string)
 // AddTradeLineItem implements doAddTradeLineItem.
 func (q *QuickDescriptor) AddTradeLineItem(lineId string, productName string, unitPrice string, quantity string, unitCode string, allowanceChargeAmount string, allowanceChargeReason string, taxCategoryCode string, taxTypeCode string, taxPercent string) *QuickDescriptor {
 	adj := q.num(allowanceChargeAmount)
-	total := math.Round((q.num(unitPrice)*q.num(quantity)+adj)*100) / 100
+	total := q.line(unitPrice, quantity, adj)
 	q.apply("addNewPosition", lineId)
 	q.apply("setDocumentPositionProductDetails", productName)
 	q.apply("setDocumentPositionNetPrice", unitPrice)
 	q.apply("setDocumentPositionQuantity", quantity, unitCode)
 	q.apply("addDocumentPositionTax", taxCategoryCode, taxTypeCode, percent(taxCategoryCode, taxPercent))
 	q.apply("setDocumentPositionLineSummation", money(total))
-	if adj != 0 {
-		q.apply("addDocumentPositionAllowanceCharge", money(math.Abs(adj)), strconv.FormatBool(adj > 0), "", "", "", allowanceChargeReason)
+	if adj.Sign() != 0 {
+		q.apply("addDocumentPositionAllowanceCharge", money(new(big.Rat).Abs(adj)), strconv.FormatBool(adj.Sign() > 0), "", "", "", allowanceChargeReason)
 	}
-	q.group(taxCategoryCode, taxTypeCode, taxPercent).lines += total
+	group := q.group(taxCategoryCode, taxTypeCode, taxPercent)
+	group.lines.Add(&group.lines, total)
 	return q
 }
 
@@ -267,56 +295,59 @@ func (q *QuickDescriptor) SetDocumentPositionNote(content string) *QuickDescript
 
 // AddTradeLineItemWithSurcharge implements doAddTradeLineItemWithSurcharge.
 func (q *QuickDescriptor) AddTradeLineItemWithSurcharge(lineId string, productName string, unitPrice string, chargeAmount string, chargeReason string, quantity string, unitCode string, taxCategoryCode string, taxTypeCode string, taxPercent string) *QuickDescriptor {
-	adj := math.Abs(q.num(chargeAmount))
-	total := math.Round((q.num(unitPrice)*q.num(quantity)+adj)*100) / 100
+	adj := new(big.Rat).Abs(q.num(chargeAmount))
+	total := q.line(unitPrice, quantity, adj)
 	q.apply("addNewPosition", lineId)
 	q.apply("setDocumentPositionProductDetails", productName)
 	q.apply("setDocumentPositionNetPrice", unitPrice)
 	q.apply("setDocumentPositionQuantity", quantity, unitCode)
 	q.apply("addDocumentPositionTax", taxCategoryCode, taxTypeCode, percent(taxCategoryCode, taxPercent))
 	q.apply("setDocumentPositionLineSummation", money(total))
-	if adj != 0 {
-		q.apply("addDocumentPositionAllowanceCharge", money(math.Abs(adj)), strconv.FormatBool(adj > 0), "", "", "", chargeReason)
+	if adj.Sign() != 0 {
+		q.apply("addDocumentPositionAllowanceCharge", money(new(big.Rat).Abs(adj)), strconv.FormatBool(adj.Sign() > 0), "", "", "", chargeReason)
 	}
-	q.group(taxCategoryCode, taxTypeCode, taxPercent).lines += total
+	group := q.group(taxCategoryCode, taxTypeCode, taxPercent)
+	group.lines.Add(&group.lines, total)
 	return q
 }
 
 // AddTradeLineItemWithDiscount implements doAddTradeLineItemWithDiscount.
 func (q *QuickDescriptor) AddTradeLineItemWithDiscount(lineId string, productName string, unitPrice string, discountAmount string, discountReason string, quantity string, unitCode string, taxCategoryCode string, taxTypeCode string, taxPercent string) *QuickDescriptor {
-	adj := -math.Abs(q.num(discountAmount))
-	total := math.Round((q.num(unitPrice)*q.num(quantity)+adj)*100) / 100
+	adj := new(big.Rat).Neg(new(big.Rat).Abs(q.num(discountAmount)))
+	total := q.line(unitPrice, quantity, adj)
 	q.apply("addNewPosition", lineId)
 	q.apply("setDocumentPositionProductDetails", productName)
 	q.apply("setDocumentPositionNetPrice", unitPrice)
 	q.apply("setDocumentPositionQuantity", quantity, unitCode)
 	q.apply("addDocumentPositionTax", taxCategoryCode, taxTypeCode, percent(taxCategoryCode, taxPercent))
 	q.apply("setDocumentPositionLineSummation", money(total))
-	if adj != 0 {
-		q.apply("addDocumentPositionAllowanceCharge", money(math.Abs(adj)), strconv.FormatBool(adj > 0), "", "", "", discountReason)
+	if adj.Sign() != 0 {
+		q.apply("addDocumentPositionAllowanceCharge", money(new(big.Rat).Abs(adj)), strconv.FormatBool(adj.Sign() > 0), "", "", "", discountReason)
 	}
-	q.group(taxCategoryCode, taxTypeCode, taxPercent).lines += total
+	group := q.group(taxCategoryCode, taxTypeCode, taxPercent)
+	group.lines.Add(&group.lines, total)
 	return q
 }
 
 // AddLogisticsServiceCharge implements doAddLogisticsServiceCharge.
 func (q *QuickDescriptor) AddLogisticsServiceCharge(amount string, description string, taxTypeCode string, taxCategoryCode string, taxPercent string) *QuickDescriptor {
-	v := q.num(amount)
+	v := rounded(q.num(amount))
 	q.AddDocumentLogisticsServiceCharge(description, amount, []LogisticsTax{{taxTypeCode, taxCategoryCode, taxPercent}})
-	q.group(taxCategoryCode, taxTypeCode, taxPercent).charges += v
+	group := q.group(taxCategoryCode, taxTypeCode, taxPercent)
+	group.charges.Add(&group.charges, v)
 	return q
 }
 
 // AddTradeAllowanceCharge implements doAddTradeAllowanceCharge.
 func (q *QuickDescriptor) AddTradeAllowanceCharge(actualAmount string, reason string, taxCategoryCode string, taxTypeCode string, taxPercent string) *QuickDescriptor {
-	v := q.num(actualAmount)
-	if v != 0 {
-		q.apply("addDocumentAllowanceCharge", money(math.Abs(v)), strconv.FormatBool(v > 0), taxCategoryCode, taxTypeCode, taxPercent, "", "", "", "", "", "", reason)
+	v := rounded(q.num(actualAmount))
+	if v.Sign() != 0 {
+		q.apply("addDocumentAllowanceCharge", money(new(big.Rat).Abs(v)), strconv.FormatBool(v.Sign() > 0), taxCategoryCode, taxTypeCode, taxPercent, "", "", "", "", "", "", reason)
 		t := q.group(taxCategoryCode, taxTypeCode, taxPercent)
-		if v > 0 {
-			t.charges += v
+		if v.Sign() > 0 {
+			t.charges.Add(&t.charges, v)
 		} else {
-			t.discounts -= v
+			t.discounts.Sub(&t.discounts, v)
 		}
 	}
 	return q
@@ -329,7 +360,7 @@ func (q *QuickDescriptor) AddApplicableTradeTax(basisAmount string, percent stri
 	if typeCode == "" {
 		typeCode = "VAT"
 	}
-	amount := money(b * v / 100)
+	amount := money(vat(b, v))
 	rate := percent
 	q.apply("addDocumentTax", categoryCode, typeCode, basisAmount, amount, rate, exemptionReason, exemptionReasonCode, "", allowanceChargeBasisAmount)
 	return q
@@ -343,14 +374,22 @@ func (q *QuickDescriptor) AddApplicableTradeTax2(basisAmount string, calculatedA
 		typeCode = "VAT"
 	}
 	amount := calculatedAmount
-	rate := money(v * 100 / b)
+	if b.Sign() == 0 {
+		q.err = ErrDecimal
+		return q
+	}
+	rate := money(new(big.Rat).Quo(v.Mul(v, big.NewRat(100, 1)), b))
 	q.apply("addDocumentTax", categoryCode, typeCode, basisAmount, amount, rate, exemptionReason, exemptionReasonCode, "", allowanceChargeBasisAmount)
 	return q
 }
 
 // SetVatExemptionReason implements doSetVatExemptionReason.
 func (q *QuickDescriptor) SetVatExemptionReason(taxCategoryCode string, taxTypeCode string, taxPercent string, taxExemptionReasonCode string, taxExemptionReason string) *QuickDescriptor {
-	v := q.group(taxCategoryCode, taxTypeCode, taxPercent)
+	v := q.groups[[3]string{taxCategoryCode, taxTypeCode, q.rate(taxPercent)}]
+	if v == nil {
+		q.err = errors.New("zugferd: exemption requires an existing VAT group")
+		return q
+	}
 	v.reason = taxExemptionReason
 	v.code = taxExemptionReasonCode
 	return q
@@ -358,6 +397,6 @@ func (q *QuickDescriptor) SetVatExemptionReason(taxCategoryCode string, taxTypeC
 
 // SetPrepaidAmount implements doSetPrepaidAmount.
 func (q *QuickDescriptor) SetPrepaidAmount(totalPrepaidAmount string) *QuickDescriptor {
-	q.prepaid = q.num(totalPrepaidAmount)
+	q.prepaid.Set(rounded(q.num(totalPrepaidAmount)))
 	return q
 }

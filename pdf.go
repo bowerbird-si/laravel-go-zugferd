@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -29,8 +30,25 @@ type Attachment struct {
 	Data                     []byte
 }
 
+// SafeName returns a conservative ASCII basename for a download. Use a header encoder.
+func (a Attachment) SafeName() string {
+	n := strings.Map(func(c rune) rune {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' {
+			return c
+		}
+		return '_'
+	}, a.Name)
+	n = strings.Trim(n, ".")
+	if n == "" {
+		return "attachment"
+	}
+	return n[:min(len(n), 128)]
+}
+
 // PDFOptions configures the incremental update. Templates accept %s and %1$s through %4$s.
 type PDFOptions struct {
+	// AllowCatalogLoss permits dropping signatures, forms and optional content settings.
+	AllowCatalogLoss                 bool
 	Relationship, Conformance        string
 	ShowAttachments                  bool
 	Title, Author, Subject, Keywords string
@@ -116,7 +134,9 @@ func ReadPDF(src []byte) (*InvoicePDF, error) {
 	var out InvoicePDF
 	left := 32 << 20
 	budget := 256
-	seen := map[pdf.IndirectRef]bool{}
+	seen := map[int]bool{}
+	streams := map[int]bool{}
+	rawLeft := 2 * len(src)
 	var visit func(pdf.Value, int, bool) error
 	visit = func(v pdf.Value, depth int, spec bool) error {
 		budget--
@@ -124,10 +144,10 @@ func ReadPDF(src []byte) (*InvoicePDF, error) {
 			return errPDF
 		}
 		if ref, ok := v.(pdf.IndirectRef); ok {
-			if seen[ref] {
+			if seen[ref.ObjectNumber] {
 				return nil
 			}
-			seen[ref] = true
+			seen[ref.ObjectNumber] = true
 		}
 		obj, err := p.Resolve(v)
 		if err != nil {
@@ -168,9 +188,13 @@ func ReadPDF(src []byte) (*InvoicePDF, error) {
 		if len(out.Files) >= 64 {
 			return errPDF
 		}
-		name := fileName(d.Get("UF"))
+		f, uf := fileName(d.Get("F")), fileName(d.Get("UF"))
+		if d.Has("F") && d.Has("UF") && invoiceName(f) != invoiceName(uf) {
+			return errPDF
+		}
+		name := uf
 		if name == "" {
-			name = fileName(d.Get("F"))
+			name = f
 		}
 		if name == "" || len(name) > 512 {
 			return errPDF
@@ -184,11 +208,24 @@ func ReadPDF(src []byte) (*InvoicePDF, error) {
 		if !ef.Has("F") {
 			stream = ef.Get("UF")
 		}
-		value, err = p.Resolve(stream)
-		s, ok := value.(*pdf.Stream)
-		if err != nil || !ok {
+		ref, ok := stream.(pdf.IndirectRef)
+		if !ok || streams[ref.ObjectNumber] {
 			return errPDF
 		}
+		streams[ref.ObjectNumber] = true
+		object, err := p.IndirectObject(ref.ObjectNumber)
+		if err != nil {
+			return err
+		}
+		s, ok := object.Value.(*pdf.Stream)
+		if !ok {
+			return errPDF
+		}
+		raw, err := s.RawBytes()
+		if err != nil || len(raw) > rawLeft {
+			return errPDF
+		}
+		rawLeft -= len(raw)
 		data, err := s.UnfilteredBytes()
 		if err != nil {
 			return err
@@ -206,7 +243,11 @@ func ReadPDF(src []byte) (*InvoicePDF, error) {
 		}
 		rel, _ := d.Get("AFRelationship").(pdf.Name)
 		mime, _ := s.Dict.Get("Subtype").(pdf.Name)
-		out.Files = append(out.Files, Attachment{name, mime.Unescape(), rel.Unescape(), data})
+		media, relationship := mime.Unescape(), rel.Unescape()
+		if len(media) > 128 || len(relationship) > 128 {
+			return errPDF
+		}
+		out.Files = append(out.Files, Attachment{name, media, relationship, data})
 		return nil
 	}
 	if c.Has("Names") {
@@ -261,10 +302,50 @@ func metadata(t string, a [4]string) (string, error) {
 	return b.String(), nil
 }
 
+func pageCount(p *pdf.Parser, c *pdf.Dictionary) (int, error) {
+	v, err := p.Resolve(c.Get("Pages"))
+	tree, ok := v.(*pdf.Dictionary)
+	if err != nil || !ok {
+		return 0, errPDF
+	}
+	typ, ok := tree.Get("Type").(pdf.Name)
+	if !ok || typ.Value != "Pages" {
+		return 0, errPDF
+	}
+	reader, err := pdf.NewReader(p)
+	if err != nil {
+		return 0, err
+	}
+	n, err := reader.PageCount()
+	if err != nil || n < 1 {
+		return 0, errPDF
+	}
+	if _, err = reader.Page(n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// Encode each byte independently, including continuation bytes in UTF-8.
+func mimeName(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		b.WriteString(pdf.EscapeName(s[i : i+1]))
+	}
+	return b.String()
+}
+
 // AttachPDF embeds this invoice into a PDF with an indirect Pages tree.
 // Use a compliant PDF/A source and independently validate the result.
 func (d *Document) AttachPDF(src []byte, o PDFOptions) ([]byte, error) {
 	p, c, err := openPDF(src)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.HasPrefix(src, []byte("%PDF-")) || !o.AllowCatalogLoss && (c.Has("AcroForm") || c.Has("Perms") || c.Has("OCProperties")) {
+		return nil, errPDF
+	}
+	count, err := pageCount(p, c)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +356,12 @@ func (d *Document) AttachPDF(src []byte, o PDFOptions) ([]byte, error) {
 	size, err := p.XrefSize()
 	if err != nil || size < 1 || size > 500000 {
 		return nil, errPDF
+	}
+	// Four metadata/catalog objects and two objects per file.
+	for i := size; i < size+6+2*len(o.Extra); i++ {
+		if _, e := p.IndirectObject(i); !errors.Is(e, pdf.ErrObjectNotFound) {
+			return nil, errPDF
+		}
 	}
 	pos := bytes.LastIndex(src, []byte("startxref"))
 	if pos < 0 {
@@ -310,14 +397,9 @@ func (d *Document) AttachPDF(src []byte, o PDFOptions) ([]byte, error) {
 	if info.DocumentTypeCode == "381" {
 		kind = "Credit Note"
 	}
-	date := info.DocumentDate
-	if len(date) != 8 {
-		date = "19700101"
-	}
-	for _, r := range date {
-		if r < '0' || r > '9' {
-			return nil, errPDF
-		}
+	date, format := d.IssueDate()
+	if _, err := time.Parse("20060102", date); err != nil || format != "102" {
+		return nil, errPDF
 	}
 	iso := date[:4] + "-" + date[4:6] + "-" + date[6:]
 	id := info.DocumentNo
@@ -391,7 +473,7 @@ func (d *Document) AttachPDF(src []byte, o PDFOptions) ([]byte, error) {
 		if a.MIME == "" {
 			a.MIME = "application/octet-stream"
 		}
-		obj := object(fmt.Sprintf("<< /Type /EmbeddedFile /Subtype /%s /Params << /Size %d /CreationDate (D:%s000000Z) /ModDate (D:%s000000Z) /CheckSum <%x> >>", pdf.EscapeName(a.MIME), len(a.Data), date, date, md5.Sum(a.Data)), a.Data)
+		obj := object(fmt.Sprintf("<< /Type /EmbeddedFile /Subtype /%s /Params << /Size %d /CreationDate (D:%s000000Z) /ModDate (D:%s000000Z) /CheckSum <%x> >>", mimeName(a.MIME), len(a.Data), date, date, md5.Sum(a.Data)), a.Data)
 		fn := "(" + pdf.EscapeString(a.Name) + ")"
 		spec := object(fmt.Sprintf("<< /Type /Filespec /F %s /UF %s /Desc %s /AFRelationship /%s /EF << /F %d 0 R /UF %d 0 R >> >>", fn, pdfText(a.Name), fn, a.Relationship, obj, obj), nil)
 		names += fmt.Sprintf("%s %d 0 R ", fn, spec)
@@ -408,6 +490,40 @@ func (d *Document) AttachPDF(src []byte, o PDFOptions) ([]byte, error) {
 		fmt.Fprintf(&buf, "%010d 00000 n \n", offset)
 	}
 	digest := md5.Sum(buf.Bytes())
-	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Prev %d /Root %d 0 R /Info %d 0 R /ID [<%x><%x>] >>\nstartxref\n%d\n%%%%EOF\n", root+1, prev, root, inf, digest, digest, start)
+	first := digest[:]
+	trailer, err := p.Trailer()
+	if err != nil {
+		return nil, err
+	}
+	if trailer.Has("ID") {
+		ids, ok := trailer.Get("ID").(*pdf.Array)
+		if !ok || len(ids.Items) != 2 {
+			return nil, errPDF
+		}
+		switch id := ids.Items[0].(type) {
+		case pdf.HexString:
+			first, err = id.Decode()
+		case pdf.String:
+			first = []byte(id.Unescape())
+		default:
+			return nil, errPDF
+		}
+		if err != nil || len(first) == 0 || len(first) > 1024 {
+			return nil, errPDF
+		}
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Prev %d /Root %d 0 R /Info %d 0 R /ID [<%x><%x>] >>\nstartxref\n%d\n%%%%EOF\n", root+1, prev, root, inf, first, digest, start)
+	updated, catalog, err := openPDF(buf.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	after, err := pageCount(updated, catalog)
+	if err != nil || after != count {
+		return nil, errPDF
+	}
+	check, err := ReadPDF(buf.Bytes())
+	if err != nil || !bytes.Equal(check.Document.xml, d.xml) {
+		return nil, errPDF
+	}
 	return buf.Bytes(), nil
 }

@@ -3,7 +3,10 @@ package zugferd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -65,7 +68,7 @@ func TestHybrid(t *testing.T) {
 	}
 }
 func FuzzReadPDF(f *testing.F) {
-	x, err := NewBuilder(EN16931).XML()
+	x, err := NewQuickDescriptor(EN16931).CreateInvoice("TEST", "2026-01-02", "EUR", "").XML()
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -85,7 +88,7 @@ func FuzzReadPDF(f *testing.F) {
 func FuzzAttachPDF(f *testing.F) {
 	f.Add(page(f))
 	f.Add([]byte("%PDF-1.7\n%%EOF"))
-	x, _ := NewBuilder(EN16931).XML()
+	x, _ := NewQuickDescriptor(EN16931).CreateInvoice("TEST", "2026-01-02", "EUR", "").XML()
 	d, e := Read(x)
 	if e != nil {
 		f.Fatal(e)
@@ -105,5 +108,110 @@ func TestNumberSettings(t *testing.T) {
 	x, err := b.XML()
 	if err != nil || !bytes.Contains(x, []byte(">2.3457<")) || !bytes.Contains(x, []byte(">1 235<")) {
 		t.Fatal(err, string(x))
+	}
+}
+
+func TestQuickAmounts(t *testing.T) {
+	for _, c := range [][3]string{{"10.991", "25", "274.78"}, {"3.135", "3205", "10047.68"}, {"1.005", "1", "1.01"}, {"14.75", "41.26", "608.59"}, {"5.00", "3.759", "18.80"}, {"-1.005", "1", "-1.01"}} {
+		q := NewQuickDescriptor(EN16931)
+		q.AddTradeLineItem("1", "Test", c[0], c[1], "C62", "0", "", "S", "VAT", "19")
+		x, err := q.XML()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := Read(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := d.GetDocumentSummation().LineTotalAmount; got != c[2] {
+			t.Fatalf("%v: %s", c, got)
+		}
+	}
+	q := NewQuickDescriptor(EN16931)
+	for _, rate := range []string{"19", "19.0", "19.00"} {
+		q.AddTradeLineItem("1", "Test", "0.03", "1", "C62", "0", "", "S", "VAT", rate)
+	}
+	x, err := q.XML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Read(x)
+	if err != nil || len(d.Taxes()) != 1 || d.GetDocumentSummation().TaxTotalAmount != "0.02" {
+		t.Fatalf("VAT: %s %v", x, err)
+	}
+	if _, err = NewQuickDescriptor(EN16931).AddTradeLineItem("1", "Test", "999999999999", "999999999999", "C62", "0", "", "S", "VAT", "19").XML(); err == nil {
+		t.Fatal("line range")
+	}
+	if _, err = NewQuickDescriptor(EN16931).SetVatExemptionReason("E", "VAT", "0", "", "Test").XML(); err == nil {
+		t.Fatal("missing group")
+	}
+}
+func TestPDFCatalog(t *testing.T) {
+	src := page(t)
+	x, err := NewQuickDescriptor(EN16931).CreateInvoice("TEST", "2026-01-02", "EUR", "").XML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Read(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := bytes.Replace(src, []byte("/Metadata"), []byte("/AcroForm"), 1)
+	for _, v := range [][]byte{append([]byte("X"), src...), bytes.Replace(src, []byte("/Size 7"), []byte("/Size 2"), 1), form} {
+		if _, err = d.AttachPDF(v, PDFOptions{}); err == nil {
+			t.Fatal("unexpected catalog")
+		}
+	}
+	out, err := d.AttachPDF(form, PDFOptions{AllowCatalogLoss: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte("/ID [<0123456789abcdef0123456789abcdef>")) {
+		t.Fatal("ID")
+	}
+	other := bytes.Replace(out, []byte("/F (factur-x.xml)"), []byte("/F (different.xx)"), 1)
+	if _, err = ReadPDF(other); err == nil {
+		t.Fatal("names")
+	}
+	a := Attachment{Name: "../file\\a\r\n:"}
+	if a.SafeName() != "_file_a___" {
+		t.Fatal(a.SafeName())
+	}
+}
+
+func TestAssociatedStreams(t *testing.T) {
+	x, err := NewQuickDescriptor(EN16931).CreateInvoice("TEST", "2026-01-02", "EUR", "").XML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Read(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var options PDFOptions
+	for i := 0; i < 63; i++ {
+		options.Extra = append(options.Extra, Attachment{Name: fmt.Sprintf("a%02d.txt", i), Data: []byte("test")})
+	}
+	out, err := d.AttachPDF(page(t), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 12; i <= 134; i += 2 {
+		old := fmt.Sprintf("/EF << /F %d 0 R /UF %d 0 R", i, i)
+		newRef := fmt.Sprintf("/EF << /F %*d 0 R /UF %*d 0 R", len(fmt.Sprint(i)), 10, len(fmt.Sprint(i)), 10)
+		out = bytes.Replace(out, []byte(old), []byte(newRef), 1)
+	}
+	if _, err = ReadPDF(out); err == nil {
+		t.Fatal("shared stream")
+	}
+}
+func TestDocumentAttributes(t *testing.T) {
+	var attrs strings.Builder
+	for i := 0; i < 64; i++ {
+		fmt.Fprintf(&attrs, " a%d=\"\"", i)
+	}
+	data := "<root>" + strings.Repeat("<a"+attrs.String()+"/>", 3126) + "</root>"
+	if _, err := Read([]byte(data)); !errors.Is(err, ErrAttributeLimitExceeded) {
+		t.Fatal(err)
 	}
 }

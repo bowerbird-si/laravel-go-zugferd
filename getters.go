@@ -7,7 +7,7 @@ type DocumentInformation struct {
 	DocumentNo string
 	// DocumentTypeCode corresponds to documentTypeCode.
 	DocumentTypeCode string
-	// DocumentDate corresponds to documentDate.
+	// DocumentDate keeps the XML text. IssueDate also returns its format (102 for YYYYMMDD).
 	DocumentDate string
 	// InvoiceCurrency corresponds to invoiceCurrency.
 	InvoiceCurrency string
